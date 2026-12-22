@@ -203,10 +203,10 @@ gtfs_fast_stops <- function(gtfs, maxspeed = 83) {
 #'
 #' 0. Remove stops with no coordinates
 #' 1. Remove stops with no location information
-#' 2. Remove stops that are never used
-#' 3. Replace missing agency names with "MISSINGAGENCY"
-#' 4. If service is not public and removeNonPublic=TRUE then remove it (freight, 'trips' aka charters)
+#' 2. Replace missing agency names with "MISSINGAGENCY"
+#' 3. If service is not public and removeNonPublic=TRUE then remove it (freight, 'trips' aka charters, empty stock)
 #'        (these have a null route_type, so loading into OpenTripPlanner fails if these are present)
+#' 4. Remove stops that are never used
 #'
 #' @export
 gtfs_clean <- function(gtfs, removeNonPublic =  FALSE) {
@@ -216,15 +216,12 @@ gtfs_clean <- function(gtfs, removeNonPublic =  FALSE) {
   # 1 Remove stop times with no locations
   gtfs$stop_times <- gtfs$stop_times[gtfs$stop_times$stop_id %in% unique(gtfs$stops$stop_id), ]
 
-  # 2 Remove stops that are never used
-  gtfs$stops <- gtfs$stops[gtfs$stops$stop_id %in% unique(gtfs$stop_times$stop_id), ]
-
-  # 3 Replace "" agency_id with dummy name
+  # 2 Replace "" agency_id with dummy name
   gtfs$agency$agency_id[gtfs$agency$agency_id == ""] <- "MISSINGAGENCY"
   gtfs$routes$agency_id[gtfs$routes$agency_id == ""] <- "MISSINGAGENCY"
   gtfs$agency$agency_name[gtfs$agency$agency_name == ""] <- "MISSINGAGENCY"
 
-  # 4 remove calls, trips and routes that have an empty route_type (non public services)
+  # 3 remove calls, trips and routes that have an empty route_type (non public services)
   if (removeNonPublic)
   {
     joinedTrips <- merge(gtfs$trips, gtfs$routes, by = "route_id", all.x = TRUE)
@@ -246,6 +243,9 @@ gtfs_clean <- function(gtfs, removeNonPublic =  FALSE) {
 
     gtfs$routes <- gtfs$routes[ !is.na( gtfs$routes$route_type ), ]
   }
+
+  # 4 Remove stops that are never used. After step 3, so that places only used by non public services go too
+  gtfs$stops <- gtfs$stops[gtfs$stops$stop_id %in% unique(gtfs$stop_times$stop_id), ]
 
   return(gtfs)
 }

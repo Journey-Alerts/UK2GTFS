@@ -19,8 +19,8 @@ Task done:
 
 0. Remove stops with no coordinates
 1. Remove stops with no location information
-2. Remove stops that are never used
-3. Replace missing agency names with "MISSINGAGENCY"
-4. If service is not public and removeNonPublic=TRUE then remove it (freight, 'trips' aka charters)
+2. Replace missing agency names with "MISSINGAGENCY"
+3. If service is not public and removeNonPublic=TRUE then remove it (freight, 'trips' aka charters, empty stock)
        (these have a null route_type, so loading into OpenTripPlanner fails if these are present)
+4. Remove stops that are never used
 }
