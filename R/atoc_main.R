@@ -1,3 +1,48 @@
+# CIF train categories that passengers cannot use: empty stock, unadvertised and
+# staff trains, parcels and post, departmental and test trains, light engines.
+# Train Status does not show this: 'P' and '1' mean "passenger and parcels" and
+# include all of these. https://wiki.openraildata.com/index.php?title=CIF_Codes
+NON_PUBLIC_CATEGORIES <- c(
+  "EE", "EL", "ES",
+  "OU", "XU", "OS",
+  "JJ", "PM", "PP", "PV",
+  "DD", "DH", "DI", "DQ", "DT", "DY",
+  "ZB", "ZZ"
+)
+
+#' Clear route_type for trips passengers cannot use
+#'
+#' @details
+#' gtfs_clean(removeNonPublic = TRUE) removes trips without a route_type. Do not
+#' filter the schedules earlier than this: an overlay that turns a passenger train
+#' into empty stock still has to replace the permanent schedule on its dates.
+#'
+#' Category decides. Passenger trains have public times and the others do not, so
+#' trips where the two disagree are reported.
+#'
+#' @param trips data.frame with rowID, Train Category and route_type
+#' @param public_schedules rowIDs of the schedules with at least one public time
+#' @noRd
+#'
+clearNonPublic <- function(trips, public_schedules) {
+  category <- as.character(trips$`Train Category`)
+  non_public <- category %in% NON_PUBLIC_CATEGORIES
+  has_times <- trips$rowID %in% public_schedules
+  known <- !is.na(trips$route_type)
+
+  report <- function(x, text) {
+    if (any(x)) {
+      n <- table(category[x], useNA = "ifany")
+      message(sum(x), text, paste0("'", names(n), "' (", n, ")", collapse = ", "))
+    }
+  }
+  report(known & !non_public & !has_times, " trips kept but have no public times, check Train Category: ")
+  report(known & non_public & has_times, " trips marked non-public but have public times, check Train Category: ")
+
+  trips$route_type[non_public] <- NA
+  trips
+}
+
 #' Export ATOC schedule as GTFS
 #'
 #' @details
@@ -18,6 +63,10 @@ schedule2routes <- function(stop_times, stops, schedule, silent = TRUE, ncores =
   if (!silent) {
     message(paste0(Sys.time(), " Building stop_times"))
   }
+
+  # "0000" in the CIF means no public time
+  has_time <- function(x) !is.na(x) & x != "0000"
+  public_schedules <- unique(stop_times$schedule[has_time(stop_times$arrival_time) | has_time(stop_times$departure_time)])
 
   # Convert Activity to pickup_type and drop_off_type
   stop_times$Activity[is.na(stop_times$Activity) & stop_times$stop_sequence == 1] <- "TB" # No activity specified at start
@@ -98,7 +147,7 @@ schedule2routes <- function(stop_times, stops, schedule, silent = TRUE, ncores =
   }
 
   trips <- calendar[, c("service_id", "trip_id", "rowID", "ATOC Code", "Train Status")]
-  # Join Train Category back from schedule (calendar strips it; needed for EL/OL metro fix below)
+  # Join Train Category back from schedule (calendar strips it; needed for the fixes below)
   trips <- dplyr::left_join(trips, schedule[, c("rowID", "Train Category")], by = "rowID")
   trips <- longnames(routes = trips, stop_times = stop_times, stops = stops)
 
@@ -126,10 +175,10 @@ schedule2routes <- function(stop_times, stops, schedule, silent = TRUE, ncores =
   trips <- dplyr::left_join(trips, train_status, by = c("Train Status" = "train_status"))
   rm(train_status)
 
-  # Metro fix: EL (Electric Metro) and OL (London Underground / Tyne & Wear Metro)
-  # should be route_type 1 (Subway/Metro), not 2 (Rail).
+  # Metro fix: OL (London Underground / Tyne & Wear Metro) should be route_type 1
+  # (Subway/Metro), not 2 (Rail).
   # This supersedes the previous agency_id == "LT" check which only caught London Underground.
-  trips$route_type[trips$`Train Category` %in% c("EL", "OL") & !is.na(trips$route_type) & trips$route_type == 2] <- 1
+  trips$route_type[trips$`Train Category` %in% "OL" & !is.na(trips$route_type) & trips$route_type == 2] <- 1
 
   # Rail Replacement Bus fix: Category='BR' (Bus, Rail Replacement) should always be
   # route_type 110, regardless of Train Status. Status='B' maps to 3 above, but any
@@ -137,6 +186,8 @@ schedule2routes <- function(stop_times, stops, schedule, silent = TRUE, ncores =
   # Status='5' Cat='BR' already gets 110 via the lookup; this catches Status='B' Cat='BR'
   # (permanent-schedule replacements like long-running engineering works).
   trips$route_type[trips$`Train Category` == "BR" & !is.na(trips$route_type)] <- 110
+
+  trips <- clearNonPublic(trips, public_schedules)
 
   # Group by route_type (not Train Status) so the column survives summarise
   routes <- trips
