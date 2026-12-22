@@ -508,7 +508,7 @@ makeCalendar.inner <- function(calendar.sub) { # i, UIDs, calendar){
         sum(typ.all == "P") == 1) {
         calendar.new <- splitDates(calendar.sub)
         #calendar.new <- UK2GTFS:::splitDates(calendar.sub)
-        return(list(calendar.new, NA))
+        return(fixRunningDates(calendar.sub, calendar.new))
       } else {
         # split by day pattern
         splits <- list()
@@ -532,10 +532,114 @@ makeCalendar.inner <- function(calendar.sub) { # i, UIDs, calendar){
           }
         }
         splits <- data.table::rbindlist(splits, use.names=FALSE) # dplyr::bind_rows(splits)
-        return(list(splits, NA))
+        return(fixRunningDates(calendar.sub, splits, daypatterns))
       }
     }
   }
+}
+
+# Lowest STP indicator wins: a cancellation beats everything, a permanent
+# schedule only runs when nothing else applies.
+STP_PRIORITY <- c("C", "N", "O", "P")
+
+#' correct the dates each schedule runs on
+#'
+#' @details
+#' splitDates only compares date ranges, so it gets dates wrong when schedules
+#' for the same UID run on different days of the week, or share a start or end
+#' date. This works out which schedule should run on each date and corrects the
+#' split rows to match:
+#'  - a row active on a date it should not run gets a calendar_dates removal
+#'  - a row left with no dates is dropped
+#'  - a date nothing covers gets a new row, using the next free letter
+#' Rows are otherwise left alone, so the service_id and trip_id of a train that
+#' was already right do not change.
+#'
+#' @param calendar.sub all the schedules for one UID
+#' @param calendar.new rows from splitDates (or NA) with suffixed UIDs
+#' @param daypatterns Days values in the order used for the number suffix, or
+#'   NULL when the UID was not split by day pattern
+#' @return list of calendar rows, and single day removals (or NA)
+#' @noRd
+#'
+fixRunningDates <- function(calendar.sub, calendar.new, daypatterns = NULL) {
+  if (!inherits(calendar.new, "data.frame") || nrow(calendar.new) == 0) {
+    calendar.new <- calendar.sub[0, ]
+  }
+  calendar.new <- as.data.frame(calendar.new)
+  used.UID <- calendar.new$UID
+
+  dates <- seq(as.integer(min(calendar.sub$start_date)),
+               as.integer(max(calendar.sub$end_date)))
+  weekday <- (dates + 3L) %% 7L + 1L # day 0 (1970-01-01) was a Thursday
+
+  runsOn <- function(cal, i) {
+    dates >= as.integer(cal$start_date[i]) &
+      dates <= as.integer(cal$end_date[i]) &
+      (substring(cal$Days[i], 1:7, 1:7) == "1")[weekday]
+  }
+
+  # rowID of the schedule that should run on each date, NA for none.
+  # Written lowest priority first, so the highest priority is what remains.
+  winner <- rep(NA_integer_, length(dates))
+  for (i in order(-match(calendar.sub$STP, STP_PRIORITY), calendar.sub$start_date)) {
+    winner[runsOn(calendar.sub, i)] <-
+      if (calendar.sub$STP[i] == "C") NA_integer_ else calendar.sub$rowID[i]
+  }
+
+  covered <- rep(FALSE, length(dates))
+  keep <- rep(TRUE, nrow(calendar.new))
+  removals <- list()
+
+  removeDates <- function(row, days) {
+    row <- row[rep(1, length(days)), ]
+    row$start_date <- row$end_date <- as.Date(days, origin = "1970-01-01")
+    row
+  }
+
+  for (i in seq_len(nrow(calendar.new))) {
+    active <- runsOn(calendar.new, i)
+    right <- active & !covered & !is.na(winner) & winner == calendar.new$rowID[i]
+    covered <- covered | right
+    if (!any(right)) {
+      keep[i] <- FALSE
+    } else if (any(active & !right)) {
+      removals[[length(removals) + 1]] <-
+        removeDates(calendar.new[i, ], dates[active & !right])
+    }
+  }
+  calendar.new <- calendar.new[keep, ]
+
+  missing <- !is.na(winner) & !covered
+  for (id in unique(winner[missing])) {
+    row <- calendar.sub[which(calendar.sub$rowID == id)[1], ]
+    number <- if (is.null(daypatterns)) "" else match(row$Days, daypatterns)
+    gap <- which(missing & winner == id)
+    # start a new row wherever an existing row already runs in between
+    held <- which(covered & winner == id)
+    for (part in split(gap, findInterval(gap, held))) {
+      ids <- paste0(row$UID, "-",
+                    c(letters, paste0(rep(letters, each = 26), rep(letters, times = 26))),
+                    number)
+      new <- row
+      new$UID <- ids[!ids %in% used.UID][1]
+      used.UID <- c(used.UID, new$UID)
+      new$start_date <- as.Date(dates[min(part)], origin = "1970-01-01")
+      new$end_date <- as.Date(dates[max(part)], origin = "1970-01-01")
+      new$duration <- new$end_date - new$start_date + 1
+      calendar.new <- rbind(calendar.new, new)
+
+      extra <- setdiff(which(runsOn(new, 1)), part)
+      if (length(extra) > 0) {
+        removals[[length(removals) + 1]] <- removeDates(new, dates[extra])
+      }
+    }
+  }
+
+  if (length(removals) == 0) {
+    return(list(calendar.new, NA))
+  }
+  return(list(calendar.new, do.call(rbind, removals)))
 }
 
 #' Duplicate stop_times

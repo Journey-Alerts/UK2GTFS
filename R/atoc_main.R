@@ -78,7 +78,7 @@ schedule2routes <- function(stop_times, stops, schedule, silent = TRUE, ncores =
   names(calendar_dates) <- c("service_id", "date")
   calendar_dates$date <- as.character(calendar_dates$date)
   calendar_dates$date <- gsub("-", "", calendar_dates$date)
-  calendar_dates$exception_type <- 2 # all events passed to calendar_dates are single day cancellations
+  calendar_dates$exception_type <- 2 # all events passed to calendar_dates are single day removals
 
 
 
